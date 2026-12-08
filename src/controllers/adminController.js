@@ -30,7 +30,7 @@ const pick = (src, keys) => keys.reduce((o, k) => {
   return o;
 }, {});
 
-const LATE_THRESHOLD = { hour: 9, minute: 30 }; // 9:30 AM
+const { classifyArrival } = require('../utils/attendanceRules');
 
 // ─────────── HELPER ───────────
 const formatRecord = (r) => ({
@@ -147,9 +147,13 @@ const addStudent = async (req, res) => {
 
 const getStudents = async (req, res) => {
   try {
-    const { class_id, search } = req.query;
+    const { class_id, search, status } = req.query;
     const where = {};
     if (class_id) where.class_id = parseInt(class_id, 10);
+    // Inactive students are hidden by default. Pass ?status=inactive to see only
+    // those, or ?status=all to include them (e.g. an admin needing to reactivate).
+    if (status === 'inactive') where.status = 'inactive';
+    else if (status !== 'all') where.status = { [Op.ne]: 'inactive' };
     if (search) {
       where[Op.or] = [
         { admission_number: { [Op.like]: `%${search}%` } },
@@ -492,8 +496,8 @@ const checkInTeacher = async (req, res) => {
       return res.status(400).json({ message: `Already marked as ${existing.status}` });
     }
 
-    const [h, m] = checkInTime.split(':').map(Number);
-    const isLate = h > LATE_THRESHOLD.hour || (h === LATE_THRESHOLD.hour && m > LATE_THRESHOLD.minute);
+    // Status by arrival time: <=07:45 present, 07:46-08:00 late, 08:01+ half_day.
+    const arrivalStatus = classifyArrival(checkInTime);
 
     let imagePath = null;
     if (image_base64) {
@@ -503,7 +507,7 @@ const checkInTeacher = async (req, res) => {
     const record = await TeacherAttendance.create({
       teacher_id: teacherId,
       date: today,
-      status: isLate ? 'late' : 'present',
+      status: arrivalStatus,
       check_in_time: checkInTime,
       check_in_image: imagePath,
       is_verified: false,
@@ -526,19 +530,15 @@ const checkOutTeacher = async (req, res) => {
     if (!record || !record.check_in_time) return res.status(400).json({ message: 'Teacher has not checked in yet' });
     if (record.check_out_time) return res.status(400).json({ message: 'Already checked out' });
 
-    const [ciH, ciM] = record.check_in_time.split(':').map(Number);
-    const [coH, coM] = checkOutTime.split(':').map(Number);
-    const totalMinutes = (coH * 60 + coM) - (ciH * 60 + ciM);
-    const newStatus = totalMinutes < 240 ? 'half_day' : record.status;
-
     let imagePath = null;
     if (image_base64) {
       imagePath = await saveBase64Image(image_base64, `checkout_${teacherId}_${today}.jpg`);
     }
 
-    await record.update({ check_out_time: checkOutTime, status: newStatus, check_out_image: imagePath });
+    // Status is fixed at check-in by arrival time; check-out no longer changes it.
+    await record.update({ check_out_time: checkOutTime, check_out_image: imagePath });
     await record.reload();
-    res.json({ message: 'Checked out', record: formatRecord(record), halfDay: totalMinutes < 240 });
+    res.json({ message: 'Checked out', record: formatRecord(record) });
   } catch (error) {
     console.error('Check out error:', error);
     res.status(500).json({ message: 'Failed to check out' });
@@ -606,7 +606,8 @@ const bulkMarkAbsent = async (req, res) => {
     const targetDate = date || new Date().toISOString().split('T')[0];
 
     const [teachers, existing] = await Promise.all([
-      Teacher.findAll(),
+      // Only active teachers — inactive ones are off the register and not auto-absent.
+      Teacher.findAll({ include: [{ model: User, as: 'user', attributes: [], where: { is_active: true } }] }),
       TeacherAttendance.findAll({ where: { date: targetDate } }),
     ]);
 
@@ -635,7 +636,8 @@ const getTeacherAttendanceSummary = async (req, res) => {
 
     const [teachers, records] = await Promise.all([
       Teacher.findAll({
-        include: [{ model: User, as: 'user', attributes: ['name'] }],
+        // Inactive teachers are hidden from the monthly register.
+        include: [{ model: User, as: 'user', attributes: ['name'], where: { is_active: true } }],
         order: [['id', 'ASC']],
       }),
       TeacherAttendance.findAll({ where: { date: { [Op.between]: [startDate, endDate] } } }),
@@ -1156,6 +1158,10 @@ const getClassReportCards = async (req, res) => {
 
     const studentWhere = { class_id: classId };
     if (studentId) studentWhere.id = parseInt(studentId, 10);
+    // Inactive students are left off the report-card batch (and its on-screen
+    // list) so they don't auto-appear in the printed PDF. An explicit single
+    // ?studentId request still returns that student regardless of status.
+    else studentWhere.status = { [Op.ne]: 'inactive' };
 
     const students = await Student.findAll({
       where: studentWhere,
@@ -1255,7 +1261,7 @@ const getClassAttendanceSummary = async (req, res) => {
     const endDate = to || today;
 
     const students = await Student.findAll({
-      where: { class_id: classId },
+      where: { class_id: classId, status: { [Op.ne]: 'inactive' } },
       include: [{ model: User, as: 'user', attributes: ['name'] }],
       order: [['roll_number', 'ASC']],
     });
