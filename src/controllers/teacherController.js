@@ -6,8 +6,7 @@ const TeacherAttendance = require('../models/TeacherAttendance');
 const { saveBase64Image } = require('../utils/imageHelper');
 const { publicUrl } = require('../utils/s3');
 const { generateStudentPassword } = require('../utils/credentials');
-
-const LATE_THRESHOLD = { hour: 9, minute: 30 };
+const { classifyArrival } = require('../utils/attendanceRules');
 
 // Student columns a class teacher may edit (mirrors the admin form, minus class_id —
 // a teacher cannot move a student out of her own class).
@@ -58,7 +57,7 @@ const getStudentsByClass = async (req, res) => {
     const { classId } = req.params;
 
     const students = await Student.findAll({
-      where: { class_id: classId },
+      where: { class_id: classId, status: { [Op.ne]: 'inactive' } },
       include: [
         {
           model: User,
@@ -159,7 +158,7 @@ const getMyProfile = async (req, res) => {
     });
     const classIds = classes.map((c) => c.id);
     const studentCount = classIds.length
-      ? await Student.count({ where: { class_id: { [Op.in]: classIds } } })
+      ? await Student.count({ where: { class_id: { [Op.in]: classIds }, status: { [Op.ne]: 'inactive' } } })
       : 0;
 
     // Effective attendance % for the current calendar year.
@@ -463,8 +462,8 @@ const selfCheckIn = async (req, res) => {
     const existing = await TeacherAttendance.findOne({ where: { teacher_id: teacher.id, date: today } });
     if (existing?.check_in_time) return res.status(400).json({ message: 'Already checked in today' });
 
-    const [h, m] = checkInTime.split(':').map(Number);
-    const isLate = h > LATE_THRESHOLD.hour || (h === LATE_THRESHOLD.hour && m > LATE_THRESHOLD.minute);
+    // Status by arrival time: <=07:45 present, 07:46-08:00 late, 08:01+ half_day.
+    const arrivalStatus = classifyArrival(checkInTime);
 
     let imagePath = null;
     if (image_base64) {
@@ -473,12 +472,12 @@ const selfCheckIn = async (req, res) => {
 
     let record;
     if (existing) {
-      await existing.update({ status: isLate ? 'late' : 'present', check_in_time: checkInTime, check_in_image: imagePath, is_verified: false });
+      await existing.update({ status: arrivalStatus, check_in_time: checkInTime, check_in_image: imagePath, is_verified: false });
       record = existing;
     } else {
       record = await TeacherAttendance.create({
         teacher_id: teacher.id, date: today,
-        status: isLate ? 'late' : 'present',
+        status: arrivalStatus,
         check_in_time: checkInTime, check_in_image: imagePath, is_verified: false,
       });
     }
@@ -515,15 +514,11 @@ const selfCheckOut = async (req, res) => {
       imagePath = await saveBase64Image(image_base64, `checkout_${teacher.id}_${Date.now()}.jpg`);
     }
 
-    const [ciH, ciM] = record.check_in_time.split(':').map(Number);
-    const [coH, coM] = checkOutTime.split(':').map(Number);
-    const totalMinutes = (coH * 60 + coM) - (ciH * 60 + ciM);
-    const newStatus = totalMinutes < 240 ? 'half_day' : record.status;
-
-    await record.update({ check_out_time: checkOutTime, check_out_image: imagePath, status: newStatus, is_verified: false });
+    // Status is fixed at check-in by arrival time; check-out no longer changes it.
+    await record.update({ check_out_time: checkOutTime, check_out_image: imagePath, is_verified: false });
 
     res.json({
-      message: `Checked out${totalMinutes < 240 ? ' — half day recorded' : ''}. Pending admin verification.`,
+      message: 'Checked out. Pending admin verification.',
       record: {
         id: record.id, status: record.status,
         checkInTime: record.check_in_time, checkInImage: publicUrl(record.check_in_image),
@@ -557,7 +552,7 @@ const getMyStudents = async (req, res) => {
       : { [Op.in]: classIds };
 
     const students = await Student.findAll({
-      where: { class_id: classFilter },
+      where: { class_id: classFilter, status: { [Op.ne]: 'inactive' } },
       include: [
         { model: User, as: 'user', attributes: ['id', 'name', 'email', 'phone'] },
         { model: Class, as: 'class', attributes: ['id', 'class_name', 'section'] },

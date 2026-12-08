@@ -58,7 +58,7 @@ const getMarks = async (req, res) => {
     });
 
     const students = await Student.findAll({
-      where: { class_id: classId },
+      where: { class_id: classId, status: { [Op.ne]: 'inactive' } },
       include: [{ model: User, as: 'user', attributes: ['id', 'name'] }],
       order: [['roll_number', 'ASC']]
     });
