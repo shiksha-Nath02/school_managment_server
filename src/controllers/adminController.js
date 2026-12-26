@@ -277,6 +277,27 @@ const removeStudent = async (req, res) => {
   }
 };
 
+// Reactivate a previously deactivated (inactive) student: the exact inverse of
+// removeStudent — flips status back to 'active' AND re-enables the login
+// (user.is_active), so the student can sign in again.
+const reactivateStudent = async (req, res) => {
+  const t = await sequelize.transaction();
+  try {
+    const student = await Student.findByPk(req.params.id, { include: [{ model: User, as: 'user' }] });
+    if (!student) { await t.rollback(); return res.status(404).json({ message: 'Student not found' }); }
+    if (student.status === 'active') { await t.rollback(); return res.status(400).json({ message: 'Student is already active' }); }
+
+    await student.update({ status: 'active' }, { transaction: t });
+    await student.user.update({ is_active: true }, { transaction: t });
+    await t.commit();
+    res.json({ message: 'Student reactivated (marked active)', studentId: student.id });
+  } catch (error) {
+    await t.rollback();
+    console.error('Reactivate student error:', error);
+    res.status(500).json({ message: 'Failed to reactivate student' });
+  }
+};
+
 const getClasses = async (req, res) => {
   try {
     const classes = await Class.findAll({
@@ -1306,7 +1327,7 @@ const getClassAttendanceSummary = async (req, res) => {
 module.exports = {
   resetUserPassword,
   getClassReportCards, getClassAttendanceSummary,
-  addStudent, getStudents, getStudentById, updateStudent, removeStudent, getClasses,
+  addStudent, getStudents, getStudentById, updateStudent, removeStudent, reactivateStudent, getClasses,
   getStudentAttendance, getStudentMarks, getStudentFees, getStudentInventory, lookupStudent,
   getTeacherAttendanceById, getTeacherClassesById,
   verifyTeacherAttendance,
