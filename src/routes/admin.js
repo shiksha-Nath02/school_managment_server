@@ -1,6 +1,6 @@
 const router = require('express').Router();
 const {
-  addStudent, getStudents, getStudentById, updateStudent, removeStudent, getClasses, lookupStudent,
+  addStudent, getStudents, getStudentById, updateStudent, removeStudent, reactivateStudent, getClasses, lookupStudent,
   getStudentAttendance, getStudentMarks, getStudentFees, getStudentInventory,
   getTeacherAttendanceById, getTeacherClassesById,
   verifyTeacherAttendance,
@@ -54,6 +54,7 @@ router.get('/students', getStudents);
 router.get('/students/:id', getStudentById);
 router.put('/students/:id', updateStudent);
 router.delete('/students/:id', removeStudent);
+router.post('/students/:id/reactivate', reactivateStudent); // flip inactive → active (re-enables login)
 
 // Student profile sub-routes
 router.get('/students/:id/attendance', getStudentAttendance);
